@@ -1,81 +1,127 @@
 name: Sync Klipper-mini (merge)
-
 # 用 merge 合并：只新增提交，不重写历史，打印机端可以 fast-forward。
 # 注意：Moonraker 仍需在 [update_manager klipper] 里把 origin 配成本仓库地址。
 on:
   schedule:
-    - cron: '30 19 * * *'   # UTC = 北京时间次日 03:30，实际会延迟几小时
+  - cron: '30 19 * * *'   # UTC = 北京时间次日 03:30，实际会延迟几小时
   workflow_dispatch:
-
 permissions:
   contents: write      # push 需要写权限
-
 concurrency:
   group: sync-klipper-mini
   cancel-in-progress: false
-
 jobs:
   sync:
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout master
-        uses: actions/checkout@v5
-        with:
-          ref: master
-          fetch-depth: 0          # merge 要靠完整历史找 merge base，不能浅克隆
-          token: ${{ secrets.GITHUB_TOKEN }}
+    - name: Checkout master
+      uses: actions/checkout@v5
+      with:
+        ref: master
+        fetch-depth: 0          # merge 要靠完整历史找 merge base，不能浅克隆
+        token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Configure git
-        run: |
-          git config user.name "sync-bot"
-          git config user.email "bot@users.noreply.github.com"
+    - name: Configure git
+      run: |
+        git config user.name "sync-bot"
+        git config user.email "bot@users.noreply.github.com"
 
-      - name: Add upstream and fetch
-        run: |
-          git remote add upstream https://github.com/Klipper3d/klipper.git
-          git fetch --no-tags upstream master
+    - name: Add upstream and fetch
+      run: |
+        git remote add upstream https://github.com/Klipper3d/klipper.git
+        git fetch --no-tags upstream master
+        git fetch origin master eddy_carb
 
-      - name: Merge upstream/master into master
-        id: merge
-        run: |
-          BEFORE=$(git rev-parse HEAD)
-          if git merge --no-edit upstream/master; then
-            AFTER=$(git rev-parse HEAD)
-            if [ "$BEFORE" = "$AFTER" ]; then
-              echo "result=noop" >> "$GITHUB_OUTPUT"
-              echo "上游没有新提交，master 已是最新。"
-            else
-              echo "result=clean" >> "$GITHUB_OUTPUT"
-              echo "合并成功：$BEFORE -> $AFTER"
-            fi
+    # 1) master 合并上游
+    - name: Merge upstream/master into master
+      id: merge_master
+      run: |
+        git checkout -B master origin/master
+        BEFORE=$(git rev-parse HEAD)
+        if git merge --no-edit upstream/master; then
+          AFTER=$(git rev-parse HEAD)
+          if [ "$BEFORE" = "$AFTER" ]; then
+            echo "result=noop" >> "$GITHUB_OUTPUT"
+            echo "master 已是最新，无需合并。"
           else
-            git merge --abort
-            echo "result=conflict" >> "$GITHUB_OUTPUT"
+            echo "result=clean" >> "$GITHUB_OUTPUT"
+            echo "master 合并成功：$BEFORE -> $AFTER"
           fi
+        else
+          git merge --abort
+          echo "result=conflict" >> "$GITHUB_OUTPUT"
+          echo "::error::master 合并 upstream/master 出现冲突，需人工处理"
+        fi
 
-      # 普通 push，不加 --force：历史只增不改，远端一定是 fast-forward。
-      - name: Push (clean merge)
-        if: steps.merge.outputs.result == 'clean'
-        run: git push origin HEAD:master
+    # 普通 push，不加 --force：历史只增不改，远端一定是 fast-forward。
+    - name: Push master
+      if: steps.merge_master.outputs.result == 'clean'
+      run: git push origin HEAD:master
 
-      # 本仓库 Issues 是关闭的，所以用「步骤摘要 + 任务失败」报警，失败会发邮件。
-      - name: Report conflict
-        if: steps.merge.outputs.result == 'conflict'
-        run: |
-          {
-            echo "## 冲突：上游改动与本地改动冲突，无法自动合并"
-            echo ""
-            echo "运行记录：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-            echo ""
-            echo "本地处理方式："
-            echo '```'
-            echo "cd ~/klipper"
-            echo "git checkout master && git pull"
-            echo "git remote add upstream https://github.com/Klipper3d/klipper.git"
-            echo "git fetch upstream"
-            echo "git merge upstream/master     # 解决冲突后：git add . && git commit"
-            echo "git push origin master"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "::error::merge upstream/master 出现冲突，需人工处理"
-          exit 1
+    # 2) eddy_carb 合并 master（因此自动带上上游 + master 的全部改动）
+    - name: Merge master into eddy_carb
+      id: merge_eddy
+      if: steps.merge_master.outputs.result != 'conflict'
+      run: |
+        git checkout -B eddy_carb origin/eddy_carb
+        BEFORE=$(git rev-parse HEAD)
+        if git merge --no-edit master; then
+          AFTER=$(git rev-parse HEAD)
+          if [ "$BEFORE" = "$AFTER" ]; then
+            echo "result=noop" >> "$GITHUB_OUTPUT"
+            echo "eddy_carb 已包含 master 全部提交，无需合并。"
+          else
+            echo "result=clean" >> "$GITHUB_OUTPUT"
+            echo "eddy_carb 合并成功：$BEFORE -> $AFTER"
+          fi
+        else
+          git merge --abort
+          echo "result=conflict" >> "$GITHUB_OUTPUT"
+          echo "::error::eddy_carb 合并 master 出现冲突，需人工处理"
+        fi
+
+    - name: Push eddy_carb
+      if: steps.merge_eddy.outputs.result == 'clean'
+      run: git push origin HEAD:eddy_carb
+
+    # 本仓库 Issues 是关闭的，所以用「步骤摘要 + 任务失败」报警，失败会发邮件。
+    - name: Report conflict
+      if: |
+        steps.merge_master.outputs.result == 'conflict' ||
+        steps.merge_eddy.outputs.result == 'conflict'
+      run: |
+        {
+        echo "## 冲突：无法自动合并，需人工处理"
+        echo ""
+        echo "master: ${{ steps.merge_master.outputs.result }}"
+        echo "eddy_carb: ${{ steps.merge_eddy.outputs.result }}"
+        echo ""
+        echo "运行记录：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        echo ""
+        echo "本地处理方式（在本仓库的工作副本操作，不要在打印机上改）："
+        echo '```'
+        echo "git clone https://github.com/${{ github.repository }}.git klipper-sync"
+        echo "cd klipper-sync"
+        echo "git remote add upstream https://github.com/Klipper3d/klipper.git"
+        echo "git fetch upstream"
+        echo "git checkout master && git merge upstream/master"
+        echo "# 解决冲突后：git add . && git commit"
+        echo "git push origin master"
+        echo "git checkout eddy_carb && git merge master"
+        echo "# 解决冲突后：git add . && git commit"
+        echo "git push origin eddy_carb"
+        echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+        exit 1
+
+    - name: Summary
+      if: ${{ !cancelled() }}
+      run: |
+        {
+        echo "## Sync 结果"
+        echo ""
+        echo "| 分支 | 结果 |"
+        echo "| --- | --- |"
+        echo "| master | ${{ steps.merge_master.outputs.result || '未执行' }} |"
+        echo "| eddy_carb | ${{ steps.merge_eddy.outputs.result || '未执行' }} |"
+        } >> "$GITHUB_STEP_SUMMARY"
