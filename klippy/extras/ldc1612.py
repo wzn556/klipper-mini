@@ -13,7 +13,7 @@ BATCH_UPDATES = 0.100
 LDC1612_ADDR = 0x2a
 
 DEFAULT_LDC1612_FREQ = 12000000
-SETTLETIME = 0.005
+SETTLETIME = 0.0002
 DRIVECUR = 15
 DEGLITCH = 0x05 # 10 Mhz
 
@@ -79,7 +79,7 @@ class LDC1612:
         self.name = config.get_name().split()[-1]
         self.calibration = calibration
         self.dccal = DriveCurrentCalibrate(config, self)
-        self.data_rate = 400
+        self.data_rate = 250
         # Setup mcu sensor_ldc1612 bulk query code
         self.i2c = bus.MCU_I2C_from_config(config,
                                            default_addr=LDC1612_ADDR,
@@ -211,7 +211,7 @@ class LDC1612:
         self.set_reg(REG_OFFSET0, 0)
         self.set_reg(REG_SETTLECOUNT0, int(SETTLETIME*self.clock_freq/16. + .5))
         self.set_reg(REG_CLOCK_DIVIDERS0, (self.sensor_div << 12) | 1)
-        self.set_reg(REG_ERROR_CONFIG, (0x1f << 11) | 1)
+        self.set_reg(REG_ERROR_CONFIG, (0x1c << 11) | 1)
         self.set_reg(REG_MUX_CONFIG, 0x0208 | DEGLITCH)
         self.set_reg(REG_CONFIG, 0x001 | (1<<12) | (1<<10) | (1<<9))
         self.set_reg(REG_DRIVE_CURRENT0, self.dccal.get_drive_current() << 11)
